@@ -16,6 +16,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private var usedQueryFallback = false
     private var downloadFiles: [ObjectIdentifier: URL] = [:]
     private var settingsOpen = false
+    private let pill = UIButton(type: .system)
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -77,6 +78,23 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+
+        // The name of the open account, bottom left. Tap it to switch accounts.
+        pill.setTitleColor(.white, for: .normal)
+        pill.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        pill.backgroundColor = UIColor(white: 0.12, alpha: 0.92)
+        pill.layer.cornerRadius = 14
+        pill.layer.borderWidth = 1
+        pill.layer.borderColor = UIColor(white: 0.3, alpha: 1).cgColor
+        pill.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        pill.addTarget(self, action: #selector(pillTapped), for: .touchUpInside)
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pill)
+        NSLayoutConstraint.activate([
+            pill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
+        ])
+        updatePill()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -89,9 +107,14 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     /// (Re)loads the dashboard from the saved address and key; asks for them when missing.
     func start() {
         overlay.isHidden = true
-        guard let addr = AppConfig.savedAddress, let b = AppConfig.normalize(addr),
-              let key = Keychain.readKey() else {
+        Accounts.migrateIfNeeded()
+        updatePill()
+        guard let prof = Accounts.active else {
             openSettings(firstRun: true)
+            return
+        }
+        guard let b = AppConfig.normalize(prof.address), let key = Accounts.activeKey() else {
+            openSettings(firstRun: true, editing: prof)
             return
         }
         base = b
@@ -127,29 +150,77 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     // MARK: - Settings
 
-    func openSettings(firstRun: Bool = false) {
+    func openSettings(firstRun: Bool = false, editing: Profile? = nil) {
         guard !settingsOpen else { return }
         settingsOpen = true
-        let s = SetupViewController(firstRun: firstRun)
-        s.onDone = { [weak self] changed in
+        let done: (Bool) -> Void = { [weak self] changed in
             guard let self = self else { return }
             self.settingsOpen = false
+            self.updatePill()
             if changed || self.webView.url == nil { self.start() }
         }
-        s.onForget = { [weak self] in self?.forgetEverything() }
-        let nav = UINavigationController(rootViewController: s)
+        let removed: (Profile) -> Void = { [weak self] p in self?.clearData(for: p.address) }
+        let root: UIViewController
+        if Accounts.all.isEmpty || editing != nil {
+            let s = SetupViewController(profile: editing, firstRun: firstRun || Accounts.all.isEmpty)
+            s.onDone = done
+            s.onRemoved = removed
+            root = s
+        } else {
+            let a = AccountsViewController(style: .insetGrouped)
+            a.onDone = done
+            a.onRemoved = removed
+            root = a
+        }
+        let nav = UINavigationController(rootViewController: root)
         nav.modalPresentationStyle = .fullScreen
         nav.overrideUserInterfaceStyle = .dark
         (presentedViewController ?? self).present(nav, animated: true)
     }
 
-    /// Forget the key: Keychain item, the dashboard cookie, and the page's stored data on this phone.
-    private func forgetEverything() {
-        Keychain.deleteKey()
+    private func updatePill() {
+        if let p = Accounts.active {
+            pill.setTitle(p.name + " \u{25BE}", for: .normal)
+            pill.isHidden = false
+        } else {
+            pill.isHidden = true
+        }
+    }
+
+    @objc private func pillTapped() {
+        guard presentedViewController == nil else { return }
+        let sheet = UIAlertController(title: "Switch account", message: nil, preferredStyle: .actionSheet)
+        for p in Accounts.all {
+            let on = p.id == Accounts.active?.id
+            sheet.addAction(UIAlertAction(title: (on ? "\u{2713} " : "") + p.name, style: .default) { [weak self] _ in
+                if !on {
+                    Accounts.activeID = p.id
+                    self?.start()
+                }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Add or manage accounts\u{2026}", style: .default) { [weak self] _ in
+            self?.openSettings()
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = pill
+        sheet.popoverPresentationController?.sourceRect = pill.bounds
+        present(sheet, animated: true)
+    }
+
+    /// Remove the page's saved data (theme, filters, cookie) for one bot's address from this phone.
+    private func clearData(for address: String) {
+        guard let host = AppConfig.normalize(address)?.host else { return }
         let store = WKWebsiteDataStore.default()
-        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { }
-        webView.loadHTMLString("<html><body style='background:#000'></body></html>", baseURL: nil)
-        base = nil
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        store.fetchDataRecords(ofTypes: types) { records in
+            let mine = records.filter { $0.displayName.contains(host) }
+            store.removeData(ofTypes: types, for: mine) { }
+        }
+        if Accounts.all.isEmpty {
+            webView.loadHTMLString("<html><body style='background:#000'></body></html>", baseURL: nil)
+            base = nil
+        }
     }
 
     // MARK: - Navigation
@@ -178,7 +249,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         }
         if http.statusCode == 404 {
             decisionHandler(.cancel)
-            if !triedQueryFallback, let b = base, let key = Keychain.readKey() {
+            if !triedQueryFallback, let b = base, let key = Accounts.activeKey() {
                 triedQueryFallback = true
                 usedQueryFallback = true
                 load(AppConfig.startURL(base: b, key: key, withKeyInQuery: true))
