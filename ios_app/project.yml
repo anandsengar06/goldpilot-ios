@@ -1,0 +1,49 @@
+# XcodeGen project description for the GoldPilot iPhone app.
+# Mac only, built locally (no cloud): run `xcodegen generate` on the Mac, then open GoldPilot.xcodeproj in Xcode.
+# Change the bundle id here or pass PRODUCT_BUNDLE_IDENTIFIER=... to xcodebuild.
+name: GoldPilot
+options:
+  bundleIdPrefix: com.goldpilot
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+targets:
+  GoldPilot:
+    type: application
+    platform: iOS
+    sources:
+      - path: GoldPilot
+    settings:
+      base:
+        PRODUCT_NAME: GoldPilot
+        PRODUCT_BUNDLE_IDENTIFIER: com.goldpilot.app
+        INFOPLIST_FILE: GoldPilot/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_BITCODE: NO
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    scheme:
+      testTargets:
+        - GoldPilotTests
+  GoldPilotTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: GoldPilotTests
+    dependencies:
+      - target: GoldPilot
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.goldpilot.app.tests
+        GENERATE_INFOPLIST_FILE: YES

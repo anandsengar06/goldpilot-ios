@@ -1,0 +1,379 @@
+import UIKit
+import WebKit
+
+/// Full-screen dashboard. Auth: the key from the Keychain is put into the dashboard's own cookie
+/// ("fxdash") before the page loads, so the key never appears in a URL. If the server still answers
+/// 404 (cookie not taken), it retries ONCE with ?k= (the dashboard then sets the cookie itself) and
+/// strips ?k= from the history afterwards. A second 404 means the key is wrong.
+final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate,
+                                WKDownloadDelegate, UIGestureRecognizerDelegate {
+
+    private var webView: WKWebView!
+    private let refresh = UIRefreshControl()
+    private let overlay = MessageOverlay()
+    private var base: URL?
+    private var triedQueryFallback = false
+    private var usedQueryFallback = false
+    private var downloadFiles: [ObjectIdentifier: URL] = [:]
+    private var settingsOpen = false
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()             // keeps localStorage (theme, tabs, filters) between launches
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []   // trade sounds play without a tap
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+
+        webView = WKWebView(frame: .zero, configuration: cfg)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+        webView.isOpaque = false
+        webView.backgroundColor = .black
+        webView.scrollView.backgroundColor = .black
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.alwaysBounceHorizontal = false
+        webView.scrollView.bounces = true              // needed for pull-to-refresh (vertical only)
+        webView.customUserAgent = nil
+        if #available(iOS 16.4, *) { webView.isInspectable = false }
+
+        refresh.tintColor = UIColor(white: 0.8, alpha: 1)
+        refresh.addTarget(self, action: #selector(pulled), for: .valueChanged)
+        webView.scrollView.refreshControl = refresh
+
+        // Two fingers held on the screen for a second also opens settings (shake does too).
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(longPress(_:)))
+        lp.numberOfTouchesRequired = 2
+        lp.minimumPressDuration = 1.0
+        lp.cancelsTouchesInView = false
+        lp.delegate = self
+        webView.addGestureRecognizer(lp)
+
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+        // The page pads the bottom and sides itself (viewport-fit=cover); it has no top inset, so the
+        // web view starts under the status bar / notch.
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+        ])
+
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.isHidden = true
+        overlay.onRetry = { [weak self] in self?.start() }
+        overlay.onSettings = { [weak self] in self?.openSettings() }
+        view.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: view.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if base == nil { start() }
+    }
+
+    // MARK: - Loading
+
+    /// (Re)loads the dashboard from the saved address and key; asks for them when missing.
+    func start() {
+        overlay.isHidden = true
+        guard let addr = AppConfig.savedAddress, let b = AppConfig.normalize(addr),
+              let key = Keychain.readKey() else {
+            openSettings(firstRun: true)
+            return
+        }
+        base = b
+        triedQueryFallback = false
+        usedQueryFallback = false
+        guard let props = AppConfig.cookieProperties(base: b, key: key),
+              let cookie = HTTPCookie(properties: props) else {
+            load(AppConfig.startURL(base: b, key: key, withKeyInQuery: true))
+            return
+        }
+        webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
+            self?.load(b)
+        }
+    }
+
+    private func load(_ url: URL) {
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 20
+        webView.load(req)
+    }
+
+    @objc private func pulled() {
+        if webView.url == nil || !overlay.isHidden { start() } else { webView.reload() }
+    }
+
+    @objc private func longPress(_ g: UILongPressGestureRecognizer) {
+        if g.state == .began { openSettings() }
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    // MARK: - Settings
+
+    func openSettings(firstRun: Bool = false) {
+        guard !settingsOpen else { return }
+        settingsOpen = true
+        let s = SetupViewController(firstRun: firstRun)
+        s.onDone = { [weak self] changed in
+            guard let self = self else { return }
+            self.settingsOpen = false
+            if changed || self.webView.url == nil { self.start() }
+        }
+        s.onForget = { [weak self] in self?.forgetEverything() }
+        let nav = UINavigationController(rootViewController: s)
+        nav.modalPresentationStyle = .fullScreen
+        nav.overrideUserInterfaceStyle = .dark
+        (presentedViewController ?? self).present(nav, animated: true)
+    }
+
+    /// Forget the key: Keychain item, the dashboard cookie, and the page's stored data on this phone.
+    private func forgetEverything() {
+        Keychain.deleteKey()
+        let store = WKWebsiteDataStore.default()
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { }
+        webView.loadHTMLString("<html><body style='background:#000'></body></html>", baseURL: nil)
+        base = nil
+    }
+
+    // MARK: - Navigation
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if action.shouldPerformDownload { decisionHandler(.download); return }
+        guard let url = action.request.url, let b = base else { decisionHandler(.allow); return }
+        if url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" {
+            decisionHandler(.allow); return
+        }
+        if AppConfig.isSameServer(url, base: b) { decisionHandler(.allow); return }
+        // Anything else (t.me, claude.ai, tradingview...) opens outside the app.
+        if action.navigationType == .linkActivated || action.targetFrame == nil || action.targetFrame?.isMainFrame == true {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel); return
+        }
+        decisionHandler(.allow)   // sub-frames / resources from CDNs (chart library) load normally
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if !response.canShowMIMEType { decisionHandler(.download); return }
+        guard response.isForMainFrame, let http = response.response as? HTTPURLResponse else {
+            decisionHandler(.allow); return
+        }
+        if http.statusCode == 404 {
+            decisionHandler(.cancel)
+            if !triedQueryFallback, let b = base, let key = Keychain.readKey() {
+                triedQueryFallback = true
+                usedQueryFallback = true
+                load(AppConfig.startURL(base: b, key: key, withKeyInQuery: true))
+            } else {
+                endRefreshing()
+                overlay.show(title: "Key not accepted",
+                             text: "The bot answered, but it did not accept the saved dashboard key.\n\nOpen Settings and type the key again (it is DASHBOARD_KEY in the bot's .env).",
+                             showRetry: true)
+            }
+            return
+        }
+        if http.statusCode >= 500 {
+            decisionHandler(.cancel)
+            endRefreshing()
+            overlay.show(title: "The bot answered with an error (\(http.statusCode))",
+                         text: "The server is up but the dashboard page could not be served. Try again in a minute.",
+                         showRetry: true)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        endRefreshing()
+        overlay.isHidden = true
+        if usedQueryFallback {
+            usedQueryFallback = false
+            webView.evaluateJavaScript(AppConfig.stripKeyJS, completionHandler: nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    private func failed(_ error: Error) {
+        endRefreshing()
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }   // our own cancel / a new load
+        if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }                 // frame load interrupted (download)
+        overlay.show(title: "Cannot reach the bot",
+                     text: "Check that the Tailscale app is on and connected, then tap Retry.\n\n(\(ns.localizedDescription))",
+                     showRetry: true)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        start()
+    }
+
+    private func endRefreshing() {
+        if refresh.isRefreshing { refresh.endRefreshing() }
+    }
+
+    // MARK: - JavaScript dialogs (the page uses confirm() before removing channels)
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+        presentOrRun(a) { completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+        presentOrRun(a) { completionHandler(false) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                 defaultText: String?, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping (String?) -> Void) {
+        let a = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        a.addTextField { $0.text = defaultText }
+        a.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
+        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(a.textFields?.first?.text) })
+        presentOrRun(a) { completionHandler(nil) }
+    }
+
+    private func presentOrRun(_ a: UIAlertController, fallback: () -> Void) {
+        guard presentedViewController == nil, view.window != nil else { fallback(); return }
+        present(a, animated: true)
+    }
+
+    /// target=_blank links: same server -> load here, otherwise Safari.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url {
+            if let b = base, AppConfig.isSameServer(url, base: b) { webView.load(action.request) }
+            else { UIApplication.shared.open(url) }
+        }
+        return nil
+    }
+
+    // MARK: - Downloads (CSV exports, saved images) -> share sheet
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let name = suggestedFilename.isEmpty ? "goldpilot-download" : suggestedFilename
+        let dest = dir.appendingPathComponent(name)
+        downloadFiles[ObjectIdentifier(download)] = dest
+        completionHandler(dest)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let f = downloadFiles.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let share = UIActivityViewController(activityItems: [f], applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = view
+        (presentedViewController ?? self).present(share, animated: true)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        downloadFiles.removeValue(forKey: ObjectIdentifier(download))
+    }
+}
+
+/// Native "Cannot reach the bot" / "Key not accepted" screen with Retry and Settings.
+final class MessageOverlay: UIView {
+    var onRetry: (() -> Void)?
+    var onSettings: (() -> Void)?
+    private let title = UILabel()
+    private let body = UILabel()
+    private let retry = UIButton(type: .system)
+    private let settings = UIButton(type: .system)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        let logo = UIImageView(image: UIImage(named: "LaunchLogo"))
+        logo.contentMode = .scaleAspectFit
+        logo.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        title.textColor = .white
+        title.textAlignment = .center
+        title.numberOfLines = 0
+        body.font = .systemFont(ofSize: 15)
+        body.textColor = UIColor(white: 0.75, alpha: 1)
+        body.textAlignment = .center
+        body.numberOfLines = 0
+        style(retry, "Retry", filled: true)
+        style(settings, "Settings", filled: false)
+        retry.addTarget(self, action: #selector(tapRetry), for: .touchUpInside)
+        settings.addTarget(self, action: #selector(tapSettings), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [logo, title, body, retry, settings])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -32),
+            retry.heightAnchor.constraint(equalToConstant: 48),
+            settings.heightAnchor.constraint(equalToConstant: 48),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    private func style(_ b: UIButton, _ t: String, filled: Bool) {
+        b.setTitle(t, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        b.layer.cornerRadius = 10
+        if filled {
+            b.backgroundColor = UIColor(red: 0.80, green: 0.68, blue: 0.32, alpha: 1)
+            b.setTitleColor(.black, for: .normal)
+        } else {
+            b.layer.borderWidth = 1
+            b.layer.borderColor = UIColor(white: 0.4, alpha: 1).cgColor
+            b.setTitleColor(.white, for: .normal)
+        }
+    }
+
+    func show(title t: String, text: String, showRetry: Bool) {
+        title.text = t
+        body.text = text
+        retry.isHidden = !showRetry
+        isHidden = false
+    }
+
+    @objc private func tapRetry() { onRetry?() }
+    @objc private func tapSettings() { onSettings?() }
+}
