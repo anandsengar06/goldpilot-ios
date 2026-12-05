@@ -10,7 +10,7 @@ struct Profile: Codable, Equatable {
 /// The list of saved accounts and which one is open. Addresses and names are in UserDefaults; keys never are.
 enum Accounts {
     private static let listKey = "accountsList"
-    private static let activeKey = "activeAccountID"
+    private static let activeIDKey = "activeAccountID"
 
     static var all: [Profile] {
         get {
@@ -24,8 +24,8 @@ enum Accounts {
     }
 
     static var activeID: String? {
-        get { UserDefaults.standard.string(forKey: activeKey) }
-        set { UserDefaults.standard.set(newValue, forKey: activeKey) }
+        get { UserDefaults.standard.string(forKey: activeIDKey) }
+        set { UserDefaults.standard.set(newValue, forKey: activeIDKey) }
     }
 
     /// The open account (the first one when none was chosen or the chosen one was removed).
