@@ -17,6 +17,10 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private var downloadFiles: [ObjectIdentifier: URL] = [:]
     private var settingsOpen = false
     private let pill = UIButton(type: .system)
+    private let snapView = UIImageView()
+    private let banner = UILabel()
+    private var slowWork: DispatchWorkItem?
+    private var lastSeenText = ""
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -66,6 +70,33 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             webView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
         ])
+
+        // The last screen seen, shown at once while the live page loads (marked as old).
+        snapView.translatesAutoresizingMaskIntoConstraints = false
+        snapView.contentMode = .scaleToFill
+        snapView.clipsToBounds = true
+        snapView.isUserInteractionEnabled = true      // taps on the old picture do nothing
+        snapView.isHidden = true
+        view.addSubview(snapView)
+        NSLayoutConstraint.activate([
+            snapView.topAnchor.constraint(equalTo: webView.topAnchor),
+            snapView.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
+            snapView.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
+            snapView.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
+        ])
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        banner.font = .systemFont(ofSize: 12, weight: .semibold)
+        banner.textColor = UIColor(red: 0.80, green: 0.68, blue: 0.32, alpha: 1)
+        banner.backgroundColor = UIColor(white: 0.08, alpha: 0.95)
+        snapView.addSubview(banner)
+        NSLayoutConstraint.activate([
+            banner.topAnchor.constraint(equalTo: snapView.topAnchor),
+            banner.leadingAnchor.constraint(equalTo: snapView.leadingAnchor),
+            banner.trailingAnchor.constraint(equalTo: snapView.trailingAnchor),
+            banner.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(saveSnapshot),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
 
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.isHidden = true
@@ -120,6 +151,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         base = b
         triedQueryFallback = false
         usedQueryFallback = false
+        if webView.url == nil { showSnapshot(for: prof) }
         guard let props = AppConfig.cookieProperties(base: b, key: key),
               let cookie = HTTPCookie(properties: props) else {
             load(AppConfig.startURL(base: b, key: key, withKeyInQuery: true))
@@ -127,6 +159,53 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         }
         webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
             self?.load(b)
+        }
+    }
+
+    // MARK: - Last-seen picture
+
+    private func snapURL(_ id: String) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("snap-\(id).jpg")
+    }
+
+    private func showSnapshot(for p: Profile) {
+        let u = snapURL(p.id)
+        guard let data = try? Data(contentsOf: u), let img = UIImage(data: data) else {
+            snapView.isHidden = true
+            return
+        }
+        let when = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+        let f = DateFormatter()
+        f.dateFormat = "d MMM, HH:mm"
+        lastSeenText = "Last seen \(f.string(from: when))"
+        snapView.image = img
+        banner.text = "  \(lastSeenText) \u{00B7} updating\u{2026}"
+        snapView.isHidden = false
+        slowWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.snapView.isHidden else { return }
+            self.banner.text = "  \(self.lastSeenText) \u{00B7} still connecting. Is Tailscale on?"
+        }
+        slowWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: w)
+    }
+
+    private func hideSnapshot() {
+        slowWork?.cancel()
+        snapView.isHidden = true
+    }
+
+    /// Keeps a small picture of the live page when the app goes to the background, for the next start.
+    @objc private func saveSnapshot() {
+        guard let prof = Accounts.active, snapView.isHidden, overlay.isHidden,
+              webView.url != nil, presentedViewController == nil else { return }
+        let cfg = WKSnapshotConfiguration()
+        cfg.snapshotWidth = 700
+        let dest = snapURL(prof.id)
+        webView.takeSnapshot(with: cfg) { image, _ in
+            guard let image = image, let data = image.jpegData(compressionQuality: 0.7) else { return }
+            try? data.write(to: dest, options: .atomic)
         }
     }
 
@@ -159,7 +238,10 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             self.updatePill()
             if changed || self.webView.url == nil { self.start() }
         }
-        let removed: (Profile) -> Void = { [weak self] p in self?.clearData(for: p.address) }
+        let removed: (Profile) -> Void = { [weak self] p in
+            try? FileManager.default.removeItem(at: self?.snapURL(p.id) ?? URL(fileURLWithPath: "/dev/null"))
+            self?.clearData(for: p.address)
+        }
         let root: UIViewController
         if Accounts.all.isEmpty || editing != nil {
             let s = SetupViewController(profile: editing, firstRun: firstRun || Accounts.all.isEmpty)
@@ -255,6 +337,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
                 load(AppConfig.startURL(base: b, key: key, withKeyInQuery: true))
             } else {
                 endRefreshing()
+                hideSnapshot()
                 overlay.show(title: "Key not accepted",
                              text: "The bot answered, but it did not accept the saved dashboard key.\n\nOpen Settings and type the key again (it is DASHBOARD_KEY in the bot's .env).",
                              showRetry: true)
@@ -264,6 +347,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         if http.statusCode >= 500 {
             decisionHandler(.cancel)
             endRefreshing()
+            hideSnapshot()
             overlay.show(title: "The bot answered with an error (\(http.statusCode))",
                          text: "The server is up but the dashboard page could not be served. Try again in a minute.",
                          showRetry: true)
@@ -275,6 +359,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         endRefreshing()
         overlay.isHidden = true
+        hideSnapshot()
         if usedQueryFallback {
             usedQueryFallback = false
             webView.evaluateJavaScript(AppConfig.stripKeyJS, completionHandler: nil)
@@ -294,6 +379,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }   // our own cancel / a new load
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }                 // frame load interrupted (download)
+        hideSnapshot()
         overlay.show(title: "Cannot reach the bot",
                      text: "Check that the Tailscale app is on and connected, then tap Retry.\n\n(\(ns.localizedDescription))",
                      showRetry: true)

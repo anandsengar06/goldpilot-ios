@@ -20,14 +20,41 @@ final class AccountsViewController: UITableViewController {
         tableView.reloadData()
     }
 
-    override func tableView(_ tv: UITableView, numberOfRowsInSection section: Int) -> Int { Accounts.all.count }
+    override func numberOfSections(in tv: UITableView) -> Int { 2 }
 
-    override func tableView(_ tv: UITableView, titleForFooterInSection section: Int) -> String? {
-        "Tap an account to open it. Tap (i) to rename, change its key or remove it. Tap + to add another bot."
+    override func tableView(_ tv: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? Accounts.all.count : 1
     }
 
+    override func tableView(_ tv: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == 1 {
+            return "Asks for Face ID (or your passcode) when the app opens, and when you come back after 30 seconds away."
+        }
+        return "Tap an account to open it. Tap (i) to rename, change its key or remove it. Tap + to add another bot."
+    }
+
+    @objc private func lockChanged(_ s: UISwitch) { AppLock.enabled = s.isOn }
+
     override func tableView(_ tv: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        if ip.section == 1 {
+            let c = tv.dequeueReusableCell(withIdentifier: "c", for: ip)
+            var cfg = c.defaultContentConfiguration()
+            cfg.text = "Lock with Face ID"
+            cfg.textProperties.color = .white
+            c.contentConfiguration = cfg
+            c.backgroundColor = UIColor(white: 0.1, alpha: 1)
+            c.accessoryType = .none
+            c.selectionStyle = .none
+            let sw = UISwitch()
+            sw.isOn = AppLock.enabled
+            sw.onTintColor = UIColor(red: 0.80, green: 0.68, blue: 0.32, alpha: 1)
+            sw.addTarget(self, action: #selector(lockChanged(_:)), for: .valueChanged)
+            c.accessoryView = sw
+            return c
+        }
         let cell = tv.dequeueReusableCell(withIdentifier: "c", for: ip)
+        cell.accessoryView = nil
+        cell.selectionStyle = .default
         let p = Accounts.all[ip.row]
         let on = p.id == Accounts.active?.id
         var cfg = cell.defaultContentConfiguration()
@@ -43,6 +70,7 @@ final class AccountsViewController: UITableViewController {
 
     override func tableView(_ tv: UITableView, didSelectRowAt ip: IndexPath) {
         tv.deselectRow(at: ip, animated: true)
+        guard ip.section == 0 else { return }
         Accounts.activeID = Accounts.all[ip.row].id
         dismiss(animated: true) { self.onDone?(true) }
     }

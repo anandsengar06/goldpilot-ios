@@ -73,6 +73,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock GoldPilot with Face ID so your trading dashboard stays private.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>GoldPilot connects to your trading bot's dashboard on your private Tailscale network.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

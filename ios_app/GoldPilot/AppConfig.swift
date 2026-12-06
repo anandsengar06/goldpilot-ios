@@ -9,7 +9,7 @@ enum AppConfig {
     /// The dashboard keeps its own cookie 30 days; the app re-sets it from the Keychain on every launch.
     static let cookieLifetime: TimeInterval = 60 * 60 * 24 * 30
     /// Default address: the server's Tailscale IP and the TCP-forward port (CLAUDE.md, AWS server section).
-    static let defaultAddress = "http://100.64.0.1:8788/"
+    static let defaultAddress = "http://100.119.47.91:8788/"
 
     private static let addressKey = "serverAddress"
 
@@ -19,7 +19,7 @@ enum AppConfig {
     }
 
     /// Turns what the user typed into a usable base URL, or nil when it cannot be one.
-    /// "100.64.0.1:8788" -> "http://100.64.0.1:8788/"; keeps https; drops any ?query and #fragment
+    /// "100.119.47.91:8788" -> "http://100.119.47.91:8788/"; keeps https; drops any ?query and #fragment
     /// (a pasted "?k=..." link must not end up stored as the address).
     static func normalize(_ raw: String) -> URL? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
