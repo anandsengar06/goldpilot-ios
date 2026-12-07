@@ -22,6 +22,14 @@ struct GoldPilotConfig: WidgetConfigurationIntent {
 
 // MARK: - The numbers (from the bot's read-only /api/widget route)
 
+struct TradeRow: Decodable {
+    var d: String?
+    var n: String?
+    var f: Double?
+    var l: Double?
+    var m: Int?
+}
+
 struct Snap: Decodable {
     var ok: Bool?
     var t: Double?
@@ -37,9 +45,12 @@ struct Snap: Decodable {
     var risk_loss: Double?
     var risk_pct: Double?
     var algo: Bool?
+    var trades: [TradeRow]?
 
     static let sample = Snap(ok: true, t: Date().timeIntervalSince1970, mode: "DEMO", ccy: "USD", equity: 12410, balance: 10969,
-                             today: 2026, week: 1504, floating: 1441, open: 14, lots: 0.79, risk_loss: 272, risk_pct: 2.2, algo: true)
+                             today: 2026, week: 1504, floating: 1441, open: 14, lots: 0.79, risk_loss: 272, risk_pct: 2.2, algo: true,
+                             trades: [TradeRow(d: "BUY", n: "King El Gold", f: 569, l: 0.10, m: 19), TradeRow(d: "BUY", n: "Gold Scalping Trader", f: 412, l: 0.10, m: 64),
+                                      TradeRow(d: "SELL", n: "Eva Gold Trade", f: -88, l: 0.05, m: 130)])
 }
 
 struct GPEntry: TimelineEntry {
@@ -170,6 +181,7 @@ struct GPView: View {
                 case .accessoryInline: inline(s)
                 case .accessoryCircular: circular(s)
                 case .accessoryRectangular: rectangular(s)
+                case .systemLarge: large(s)
                 case .systemMedium: medium(s)
                 default: small(s)
                 }
@@ -216,14 +228,14 @@ struct GPView: View {
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Equity").font(.caption2).foregroundStyle(.secondary)
-                    Text(money(s.equity, e)).font(.system(size: 26, weight: .bold, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
-                    Text("Balance " + money(s.balance, e)).font(.caption2).foregroundStyle(.secondary).minimumScaleFactor(0.7).lineLimit(1)
+                    Text(money(s.equity, e)).font(.system(size: 32, weight: .bold, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
+                    Text("Balance " + money(s.balance, e)).font(.caption).foregroundStyle(.secondary).minimumScaleFactor(0.7).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("Today").font(.caption2).foregroundStyle(.secondary)
-                    Text(money(s.today, e, signed: true)).font(.title3.weight(.semibold)).foregroundStyle(valueColor(s.today)).minimumScaleFactor(0.6).lineLimit(1)
-                    Text("7 days " + money(s.week, e, signed: true, compact: true)).font(.caption2).foregroundStyle(valueColor(s.week)).minimumScaleFactor(0.6).lineLimit(1)
+                    Text(money(s.today, e, signed: true)).font(.title2.weight(.semibold)).foregroundStyle(valueColor(s.today)).minimumScaleFactor(0.6).lineLimit(1)
+                    Text("7 days " + money(s.week, e, signed: true, compact: true)).font(.caption).foregroundStyle(valueColor(s.week)).minimumScaleFactor(0.6).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
@@ -237,10 +249,56 @@ struct GPView: View {
         }
     }
 
+    private func large(_ s: Snap) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header(s)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Equity").font(.caption).foregroundStyle(.secondary)
+                    Text(money(s.equity, e)).font(.system(size: 38, weight: .bold, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
+                    Text("Balance " + money(s.balance, e)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("Today").font(.caption).foregroundStyle(.secondary)
+                    Text(money(s.today, e, signed: true)).font(.title.weight(.semibold)).foregroundStyle(valueColor(s.today)).minimumScaleFactor(0.6).lineLimit(1)
+                    Text("7 days " + money(s.week, e, signed: true, compact: true)).font(.caption).foregroundStyle(valueColor(s.week))
+                }
+            }
+            HStack {
+                stat("Open", "\(s.open ?? 0) trades")
+                Spacer(minLength: 0)
+                stat("Floating", money(s.floating, e, signed: true), valueColor(s.floating))
+                Spacer(minLength: 0)
+                stat("Lots", String(format: "%.2f", s.lots ?? 0))
+                Spacer(minLength: 0)
+                stat("Could lose", (s.risk_loss ?? 0) > 0 ? money(s.risk_loss, e) : "nothing")
+            }
+            Divider().overlay(Color.white.opacity(0.15))
+            if let rows = s.trades, !rows.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(Array(rows.prefix(6).enumerated()), id: \.offset) { _, t in
+                        HStack(spacing: 6) {
+                            Text((t.d ?? "") == "BUY" ? "\u{25B2}" : "\u{25BC}").font(.caption2).foregroundStyle((t.d ?? "") == "BUY" ? green : red)
+                            Text(t.n ?? "").font(.caption).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text(String(format: "%.2f", t.l ?? 0)).font(.caption2).foregroundStyle(.secondary)
+                            Text(money(t.f, e, signed: true, compact: true)).font(.caption.weight(.semibold)).foregroundStyle(valueColor(t.f)).frame(minWidth: 64, alignment: .trailing)
+                        }
+                    }
+                }
+            } else {
+                Text("No open trades").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Text("Updated " + Date(timeIntervalSince1970: s.t ?? Date().timeIntervalSince1970).formatted(date: .omitted, time: .shortened)).font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
     private func stat(_ k: String, _ v: String, _ c: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(k).font(.caption2).foregroundStyle(.secondary)
-            Text(v).font(.caption.weight(.semibold)).foregroundStyle(c).minimumScaleFactor(0.6).lineLimit(1)
+            Text(v).font(.subheadline.weight(.semibold)).foregroundStyle(c).minimumScaleFactor(0.6).lineLimit(1)
         }
     }
 
@@ -276,7 +334,7 @@ struct GoldPilotWidget: Widget {
         }
         .configurationDisplayName("GoldPilot")
         .description("Equity, today's profit and open trades.")
-        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular, .accessoryInline])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryCircular, .accessoryInline])
     }
 }
 
