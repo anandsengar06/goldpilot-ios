@@ -36,6 +36,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
         // A light tap from the phone's haptic motor when a button on the page is pressed.
         cfg.userContentController.add(HapticBridge(), name: "haptic")
+        // The page shows the account name in its own header and asks for the account list through this.
+        cfg.userContentController.add(AccountsBridge(self), name: "accounts")
         cfg.userContentController.addUserScript(WKUserScript(source: HapticBridge.js, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 
         webView = WKWebView(frame: .zero, configuration: cfg)
@@ -127,12 +129,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         pill.layer.borderColor = UIColor(white: 0.3, alpha: 1).cgColor
         pill.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         pill.addTarget(self, action: #selector(pillTapped), for: .touchUpInside)
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(pill)
-        NSLayoutConstraint.activate([
-            pill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 10),
-            pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
-        ])
+        // The account button used to float over the page and covered numbers; it now lives in the page's header (see pushAccount).
         updatePill()
     }
 
@@ -274,7 +271,18 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         (presentedViewController ?? self).present(nav, animated: true)
     }
 
+    /// Tells the page which account is open, so its header can show the name.
+    private func pushAccount() {
+        let name = Accounts.active?.name ?? ""
+        guard let data = try? JSONSerialization.data(withJSONObject: [name], options: []),
+              let arr = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__gpAcct=\(arr)[0];if(window.gpAcctChanged)window.gpAcctChanged();", completionHandler: nil)
+    }
+
+    fileprivate func showAccountSheet() { pillTapped() }
+
     private func updatePill() {
+        pushAccount()
         if let p = Accounts.active {
             pill.setTitle(p.name + " \u{25BE}", for: .normal)
             pill.isHidden = false
@@ -373,6 +381,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         endRefreshing()
+        pushAccount()
         overlay.isHidden = true
         hideSnapshot()
         if usedQueryFallback {
@@ -589,5 +598,14 @@ final class HapticBridge: NSObject, WKScriptMessageHandler {
         guard now.timeIntervalSince(last) > 0.06 else { return }
         last = now
         gen.impactOccurred()
+    }
+}
+
+/// The page's account chip was tapped: open the account list.
+final class AccountsBridge: NSObject, WKScriptMessageHandler {
+    private weak var vc: WebViewController?
+    init(_ vc: WebViewController) { self.vc = vc }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        DispatchQueue.main.async { [weak self] in self?.vc?.showAccountSheet() }
     }
 }
