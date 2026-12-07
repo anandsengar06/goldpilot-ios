@@ -124,7 +124,7 @@ private func money(_ v: Double?, _ e: GPEntry, signed: Bool = false, compact: Bo
     return sign + sym + body
 }
 
-private func tint(_ v: Double?) -> Color {
+private func valueColor(_ v: Double?) -> Color {
     guard let v = v else { return .secondary }
     return v > 0.5 ? green : (v < -0.5 ? red : .secondary)
 }
@@ -173,11 +173,11 @@ struct GPView: View {
             header(s)
             Text(money(s.equity, e)).font(.system(size: 24, weight: .bold, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
             Text("today").font(.caption2).foregroundStyle(.secondary)
-            Text(money(s.today, e, signed: true)).font(.headline).foregroundStyle(tint(s.today)).minimumScaleFactor(0.7).lineLimit(1)
+            Text(money(s.today, e, signed: true)).font(.headline).foregroundStyle(valueColor(s.today)).minimumScaleFactor(0.7).lineLimit(1)
             Spacer(minLength: 0)
             HStack(spacing: 4) {
                 Text("\(s.open ?? 0) open").font(.caption2).foregroundStyle(.secondary)
-                Text(money(s.floating, e, signed: true, compact: true)).font(.caption2.weight(.semibold)).foregroundStyle(tint(s.floating)).minimumScaleFactor(0.6).lineLimit(1)
+                Text(money(s.floating, e, signed: true, compact: true)).font(.caption2.weight(.semibold)).foregroundStyle(valueColor(s.floating)).minimumScaleFactor(0.6).lineLimit(1)
             }
         }
     }
@@ -194,15 +194,15 @@ struct GPView: View {
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("Today").font(.caption2).foregroundStyle(.secondary)
-                    Text(money(s.today, e, signed: true)).font(.title3.weight(.semibold)).foregroundStyle(tint(s.today)).minimumScaleFactor(0.6).lineLimit(1)
-                    Text("7 days " + money(s.week, e, signed: true, compact: true)).font(.caption2).foregroundStyle(tint(s.week)).minimumScaleFactor(0.6).lineLimit(1)
+                    Text(money(s.today, e, signed: true)).font(.title3.weight(.semibold)).foregroundStyle(valueColor(s.today)).minimumScaleFactor(0.6).lineLimit(1)
+                    Text("7 days " + money(s.week, e, signed: true, compact: true)).font(.caption2).foregroundStyle(valueColor(s.week)).minimumScaleFactor(0.6).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
             HStack {
                 stat("Open", "\(s.open ?? 0) trades")
                 Spacer(minLength: 0)
-                stat("Floating", money(s.floating, e, signed: true), tint(s.floating))
+                stat("Floating", money(s.floating, e, signed: true), valueColor(s.floating))
                 Spacer(minLength: 0)
                 stat("Could lose", (s.risk_loss ?? 0) > 0 ? money(s.risk_loss, e) : "nothing")
             }
