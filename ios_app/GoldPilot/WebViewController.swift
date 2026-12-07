@@ -21,6 +21,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private let banner = UILabel()
     private var slowWork: DispatchWorkItem?
     private var lastSeenText = ""
+    private var networkDown = false
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -33,6 +34,9 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []   // trade sounds play without a tap
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // A light tap from the phone's haptic motor when a button on the page is pressed.
+        cfg.userContentController.add(HapticBridge(), name: "haptic")
+        cfg.userContentController.addUserScript(WKUserScript(source: HapticBridge.js, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 
         webView = WKWebView(frame: .zero, configuration: cfg)
         webView.navigationDelegate = self
@@ -73,7 +77,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
         // The last screen seen, shown at once while the live page loads (marked as old).
         snapView.translatesAutoresizingMaskIntoConstraints = false
-        snapView.contentMode = .scaleToFill
+        snapView.contentMode = .scaleAspectFill      // the old picture keeps its shape if the phone is turned sideways
         snapView.clipsToBounds = true
         snapView.isUserInteractionEnabled = true      // taps on the old picture do nothing
         snapView.isHidden = true
@@ -97,11 +101,15 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(saveSnapshot),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        // Coming back from the Tailscale app: try again by itself if the last try failed for lack of a connection.
+        NotificationCenter.default.addObserver(self, selector: #selector(becameActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
 
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.isHidden = true
         overlay.onRetry = { [weak self] in self?.start() }
         overlay.onSettings = { [weak self] in self?.openSettings() }
+        overlay.onTailscale = { UIApplication.shared.open(URL(string: "tailscale://")!) }
         view.addSubview(overlay)
         NSLayoutConstraint.activate([
             overlay.topAnchor.constraint(equalTo: view.topAnchor),
@@ -138,6 +146,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     /// (Re)loads the dashboard from the saved address and key; asks for them when missing.
     func start() {
         overlay.isHidden = true
+        networkDown = false
         Accounts.migrateIfNeeded()
         updatePill()
         guard let prof = Accounts.active else {
@@ -216,7 +225,12 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         webView.load(req)
     }
 
+    @objc private func becameActive() {
+        if networkDown && !overlay.isHidden && presentedViewController == nil { start() }
+    }
+
     @objc private func pulled() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if webView.url == nil || !overlay.isHidden { start() } else { webView.reload() }
     }
 
@@ -276,6 +290,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             let on = p.id == Accounts.active?.id
             sheet.addAction(UIAlertAction(title: (on ? "\u{2713} " : "") + p.name, style: .default) { [weak self] _ in
                 if !on {
+                    UISelectionFeedbackGenerator().selectionChanged()
                     Accounts.activeID = p.id
                     self?.start()
                 }
@@ -380,9 +395,16 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }   // our own cancel / a new load
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }                 // frame load interrupted (download)
         hideSnapshot()
-        overlay.show(title: "Cannot reach the bot",
-                     text: "Check that the Tailscale app is on and connected, then tap Retry.\n\n(\(ns.localizedDescription))",
-                     showRetry: true)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        let offline = ns.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet, NSURLErrorTimedOut,
+                                                       NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
+                                                       NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(ns.code)
+        networkDown = offline
+        overlay.show(title: offline ? "No connection to the bot" : "Cannot reach the bot",
+                     text: offline
+                        ? "Your phone cannot reach the bot's private address.\n\n1. Open Tailscale and check it says Connected.\n2. Come back here: the app tries again by itself.\n\nIf Tailscale is fine, the bot's server may be down."
+                        : "Check that the Tailscale app is on and connected, then tap Retry.\n\n(\(ns.localizedDescription))",
+                     showRetry: true, showTailscale: offline)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -471,6 +493,9 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 final class MessageOverlay: UIView {
     var onRetry: (() -> Void)?
     var onSettings: (() -> Void)?
+    var onTailscale: (() -> Void)?
+    private let tailscale = UIButton(type: .system)
+    private let logo = UIImageView(image: UIImage(named: "LaunchLogo"))
     private let title = UILabel()
     private let body = UILabel()
     private let retry = UIButton(type: .system)
@@ -479,7 +504,6 @@ final class MessageOverlay: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        let logo = UIImageView(image: UIImage(named: "LaunchLogo"))
         logo.contentMode = .scaleAspectFit
         logo.heightAnchor.constraint(equalToConstant: 72).isActive = true
         title.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -492,9 +516,12 @@ final class MessageOverlay: UIView {
         body.numberOfLines = 0
         style(retry, "Retry", filled: true)
         style(settings, "Settings", filled: false)
+        style(tailscale, "Open Tailscale", filled: false)
+        tailscale.isHidden = true
+        tailscale.addTarget(self, action: #selector(tapTailscale), for: .touchUpInside)
         retry.addTarget(self, action: #selector(tapRetry), for: .touchUpInside)
         settings.addTarget(self, action: #selector(tapSettings), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [logo, title, body, retry, settings])
+        let stack = UIStackView(arrangedSubviews: [logo, title, body, tailscale, retry, settings])
         stack.axis = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -505,6 +532,7 @@ final class MessageOverlay: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -32),
             retry.heightAnchor.constraint(equalToConstant: 48),
             settings.heightAnchor.constraint(equalToConstant: 48),
+            tailscale.heightAnchor.constraint(equalToConstant: 48),
         ])
     }
 
@@ -524,7 +552,14 @@ final class MessageOverlay: UIView {
         }
     }
 
-    func show(title t: String, text: String, showRetry: Bool) {
+    /// On a phone turned sideways there is no room for the logo.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        logo.isHidden = bounds.height < 500
+    }
+
+    func show(title t: String, text: String, showRetry: Bool, showTailscale: Bool = false) {
+        tailscale.isHidden = !showTailscale
         title.text = t
         body.text = text
         retry.isHidden = !showRetry
@@ -533,4 +568,26 @@ final class MessageOverlay: UIView {
 
     @objc private func tapRetry() { onRetry?() }
     @objc private func tapSettings() { onSettings?() }
+    @objc private func tapTailscale() { onTailscale?() }
+}
+
+/// Receives "a button was pressed" from the page and answers with a light tap. At most one every 60 ms.
+final class HapticBridge: NSObject, WKScriptMessageHandler {
+    private let gen = UIImpactFeedbackGenerator(style: .light)
+    private var last = Date.distantPast
+    static let js = """
+    document.addEventListener('click', function (e) {
+      var t = e.target && e.target.closest ? e.target.closest('button, [data-do], .sw, select, summary') : null;
+      if (t && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.haptic) {
+        window.webkit.messageHandlers.haptic.postMessage('tap');
+      }
+    }, true);
+    """
+
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        let now = Date()
+        guard now.timeIntervalSince(last) > 0.06 else { return }
+        last = now
+        gen.impactOccurred()
+    }
 }

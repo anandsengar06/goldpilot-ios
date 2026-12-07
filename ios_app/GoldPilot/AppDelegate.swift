@@ -65,6 +65,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             guard let self = self else { return }
             self.authenticating = false
             if ok {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
                 self.locked = false
                 self.hideCover()
             } else {
