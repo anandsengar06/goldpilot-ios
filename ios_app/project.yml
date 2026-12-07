@@ -10,8 +10,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.3.0"
-    CURRENT_PROJECT_VERSION: "4"
+    MARKETING_VERSION: "1.4.0"
+    CURRENT_PROJECT_VERSION: "5"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_STYLE: Manual
@@ -22,6 +22,8 @@ targets:
     platform: iOS
     sources:
       - path: GoldPilot
+    dependencies:
+      - target: GoldPilotWidget
     settings:
       base:
         PRODUCT_NAME: GoldPilot
@@ -36,6 +38,23 @@ targets:
     scheme:
       testTargets:
         - GoldPilotTests
+  GoldPilotWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: GoldPilotWidget
+    settings:
+      base:
+        PRODUCT_NAME: GoldPilotWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.goldpilot.app.widget
+        INFOPLIST_FILE: GoldPilotWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Manual
   GoldPilotTests:
     type: bundle.unit-test
     platform: iOS
