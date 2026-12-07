@@ -11,7 +11,10 @@ struct GoldPilotConfig: WidgetConfigurationIntent {
     @Parameter(title: "Widget code", description: "In GoldPilot open Settings, Look, Phone widget and copy the code. It looks like http://100.x.x.x:8788|abc123")
     var code: String?
 
-    @Parameter(title: "Rupees per dollar (optional)", description: "Leave empty to show the account's own currency.")
+    @Parameter(title: "Show in rupees", description: "Uses the current USDT rate in rupees, like the dashboard. Switch off to show the account's own currency.", default: true)
+    var showRupees: Bool
+
+    @Parameter(title: "Rupees per dollar (optional)", description: "Leave empty to use the live USDT rate.")
     var rupeesPerDollar: Double?
 
     init() {}
@@ -65,7 +68,7 @@ struct GPProvider: AppIntentTimelineProvider {
     }
 
     private func load(_ c: GoldPilotConfig) async -> GPEntry {
-        let rate = max(0, c.rupeesPerDollar ?? 0)
+        let rate = 0.0
         let raw = (c.code ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = raw.split(separator: "|", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
@@ -87,11 +90,36 @@ struct GPProvider: AppIntentTimelineProvider {
                 return GPEntry(date: Date(), snap: nil, message: h.statusCode == 404 ? "The bot did not accept the code." : "The bot answered with an error (\(h.statusCode)).", rate: rate)
             }
             let s = try JSONDecoder().decode(Snap.self, from: data)
-            return GPEntry(date: Date(), snap: s, message: nil, rate: rate)
+            var r = 0.0
+            if c.showRupees && (s.ccy ?? "USD") == "USD" {
+                let manual = c.rupeesPerDollar ?? 0
+                r = manual > 0 ? manual : await usdtInr()
+            }
+            return GPEntry(date: Date(), snap: s, message: nil, rate: r)
         } catch {
             return GPEntry(date: Date(), snap: nil, message: "Cannot reach the bot. Is Tailscale on?", rate: rate)
         }
     }
+}
+
+// MARK: - Rupee rate (the same CoinGecko USDT price the dashboard uses; kept for 6 hours, the old one is used if the lookup fails)
+
+func usdtInr() async -> Double {
+    let d = UserDefaults.standard
+    let cached = d.double(forKey: "gp_inr"), at = d.double(forKey: "gp_inr_at")
+    if cached > 0 && Date().timeIntervalSince1970 - at < 6 * 3600 { return cached }
+    if let u = URL(string: "https://api.coingecko.com/api/v3/simple/price?ids=tether&vs_currencies=inr") {
+        var r = URLRequest(url: u)
+        r.timeoutInterval = 8
+        if let (data, _) = try? await URLSession.shared.data(for: r),
+           let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let t = j["tether"] as? [String: Any], let v = t["inr"] as? Double, v > 0 {
+            d.set(v, forKey: "gp_inr")
+            d.set(Date().timeIntervalSince1970, forKey: "gp_inr_at")
+            return v
+        }
+    }
+    return cached
 }
 
 // MARK: - Formatting
@@ -102,8 +130,8 @@ private let gold = Color(red: 0.80, green: 0.68, blue: 0.32)
 
 private func money(_ v: Double?, _ e: GPEntry, signed: Bool = false, compact: Bool = false) -> String {
     guard let v = v else { return "\u{2013}" }
-    let inr = e.rate > 0
-    let x = inr ? v * e.rate : v
+    let inr = e.rate > 0 || (e.snap?.ccy ?? "") == "INR"
+    let x = e.rate > 0 ? v * e.rate : v
     let f = NumberFormatter()
     f.numberStyle = .decimal
     f.maximumFractionDigits = 0
