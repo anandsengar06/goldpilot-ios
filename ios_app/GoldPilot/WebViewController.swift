@@ -23,7 +23,22 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private var lastSeenText = ""
     private var networkDown = false
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    // d948: the strip behind the clock and battery takes the page's own colour (its <meta name="theme-color">),
+    // so the light theme no longer has a black bar on top; the clock text turns dark on a light page.
+    private var themeObs: NSKeyValueObservation?
+    private var lightPage = false
+    override var preferredStatusBarStyle: UIStatusBarStyle { lightPage ? .darkContent : .lightContent }
+
+    private func applyPageColour(_ c: UIColor?) {
+        let col = c ?? .black
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        col.getRed(&r, green: &g, blue: &b, alpha: &a)
+        lightPage = (0.299 * r + 0.587 * g + 0.114 * b) > 0.6
+        view.backgroundColor = col
+        webView.backgroundColor = col
+        webView.scrollView.backgroundColor = col
+        setNeedsStatusBarAppearanceUpdate()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -52,6 +67,9 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.bounces = true              // needed for pull-to-refresh (vertical only)
         webView.customUserAgent = nil
+        themeObs = webView.observe(\.themeColor, options: [.initial, .new]) { [weak self] wv, _ in
+            DispatchQueue.main.async { self?.applyPageColour(wv.themeColor) }
+        }
         if #available(iOS 16.4, *) { webView.isInspectable = false }
 
         refresh.tintColor = UIColor(white: 0.8, alpha: 1)
